@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ありがとうのメッセージ（パスワード保護）</title>
+  <meta name="description" content="助けてくれた方へ感謝を伝えるページです。QRコードからアクセスし、合言葉を入力すると閲覧できます。" />
+  <style>
+    :root {
+      --bg: #fff8f0;
+      --accent: #d97706;
+      --thank: #ef4444;
+      --shadow: 0 8px 24px rgba(0,0,0,.12);
+      --radius: 20px;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0; font-family: 'Hiragino Sans', 'Noto Sans JP', system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: #333; display: grid; place-items: center; padding: 24px;
+    }
+    .card {
+      background: #fff; border-radius: var(--radius); box-shadow: var(--shadow);
+      padding: 28px; max-width: 520px; width: 100%; text-align: center; animation: fadeIn .6s ease;
+    }
+    h1 { font-size: 1.6rem; color: var(--accent); margin: 0 0 .75rem; }
+    p { margin: .5rem 0 1rem; line-height: 1.7; }
+    .thank-you { font-weight: 700; font-size: 1.25rem; color: var(--thank); }
+    @keyframes fadeIn { from {opacity:0; transform: translateY(8px)} to {opacity:1; transform:none} }
+
+    /* Gate */
+    .gate {
+      position: fixed; inset: 0; display: grid; place-items: center; background: rgba(255, 248, 240, .96);
+      backdrop-filter: blur(2px); padding: 24px; z-index: 10;
+    }
+    .gate-card { background:#fff; width:100%; max-width:420px; border-radius: var(--radius); box-shadow: var(--shadow); padding: 24px; text-align:center; }
+    .gate h2 { margin: 0 0 .5rem; font-size: 1.2rem; color: var(--accent); }
+    .gate p { margin: 0 0 1rem; color: #444; }
+    .field { display:flex; gap: 8px; }
+    input[type="password"], input[type="text"] {
+      flex:1; padding: 12px 14px; border: 1px solid #e5e7eb; border-radius: 12px; font-size: 16px;
+    }
+    button { padding: 12px 16px; border: 0; border-radius: 12px; background: var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    .hint { font-size: .85rem; color:#6b7280; margin-top: .75rem; }
+    .err { color: #b91c1c; font-size: .9rem; margin-top: .5rem; min-height: 1.2em; }
+    .footer-note { font-size: .8rem; color:#6b7280; margin-top: 1rem; }
+    .hidden { display:none !important; }
+  </style>
+</head>
+<body>
+  <!-- Gate (password prompt) -->
+  <div id="gate" class="gate" role="dialog" aria-modal="true">
+    <div class="gate-card">
+      <h2>合言葉を入力してください</h2>
+      <p>QRコードをお持ちの方だけが見ることのできる、ささやかなお礼のページです。</p>
+      <div class="field">
+        <input id="pw" type="password" inputmode="text" autocomplete="off" placeholder="合言葉" aria-label="合言葉" />
+        <button id="enter">開く</button>
+      </div>
+      <div id="err" class="err"></div>
+      <div class="hint">※ 合言葉はお渡ししたカードに記載されています。</div>
+      <div id="lockInfo" class="footer-note hidden"></div>
+    </div>
+  </div>
+
+  <!-- Main content (hidden until unlocked) -->
+  <main id="content" class="card hidden" aria-live="polite">
+    <h1>助けてくださったあなたへ</h1>
+    <p>道で助けていただき、とても救われました。<br />
+       お名前をお聞きできずお礼も直接言えませんが、<br />
+       せめてこの場で感謝を伝えさせてください。</p>
+    <p class="thank-you">本当にありがとうございました！</p>
+  </main>
+
+  <script>
+    /**
+     * ⚠️ 注意: これはフロントエンド-onlyの簡易的な保護です。
+     * 本格的な保護が必要なら、サーバー側の認証（Basic認証、Netlify/Cloudflareの保護など）を使ってください。
+     */
+
+    // 1) 合言葉（必要に応じて変更）
+    const PASSWORD = 'arigato-2025';
+
+    // 2) 任意: URLのクエリ ?k=xxxxx でも解錠可能にする
+    const urlParams = new URLSearchParams(location.search);
+    const keyFromURL = urlParams.get('k');
+
+    // 3) 簡易ロック（失敗上限とクールダウン）
+    const MAX_TRIES = 5;            // 連続試行回数
+    const COOLDOWN_MIN = 5;         // ロックアウト時間（分）
+    const STORAGE_KEY = 'thank_gate_state_v1';
+
+    const state = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+
+    function saveState(newState) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, ...newState }));
+    }
+
+    function isLocked() {
+      if (!state.lockedUntil) return false;
+      const now = Date.now();
+      return now < state.lockedUntil;
+    }
+
+    function remainingLockMins() {
+      if (!state.lockedUntil) return 0;
+      const diff = state.lockedUntil - Date.now();
+      return Math.max(0, Math.ceil(diff / 60000));
+    }
+
+    const gateEl = document.getElementById('gate');
+    const contentEl = document.getElementById('content');
+    const pwEl = document.getElementById('pw');
+    const errEl = document.getElementById('err');
+    const lockInfoEl = document.getElementById('lockInfo');
+    const enterBtn = document.getElementById('enter');
+
+    function unlock() {
+      gateEl.classList.add('hidden');
+      contentEl.classList.remove('hidden');
+      // スクロール位置補正
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function tryUnlock(input) {
+      if (isLocked()) {
+        errEl.textContent = '試行が多すぎます。しばらくしてからお試しください。';
+        lockInfoEl.textContent = `ロック解除まで残り約 ${remainingLockMins()} 分`;
+        lockInfoEl.classList.remove('hidden');
+        return;
+      }
+      if ((input || '').trim() === PASSWORD) {
+        saveState({ tries: 0, lockedUntil: 0 });
+        unlock();
+      } else {
+        const tries = (state.tries || 0) + 1;
+        saveState({ tries });
+        if (tries >= MAX_TRIES) {
+          const lockedUntil = Date.now() + COOLDOWN_MIN * 60 * 1000;
+          saveState({ lockedUntil, tries: 0 });
+          errEl.textContent = '連続して間違えたため、一時的にロックしました。';
+          lockInfoEl.textContent = `ロック解除まで約 ${COOLDOWN_MIN} 分お待ちください。`;
+          lockInfoEl.classList.remove('hidden');
+        } else {
+          errEl.textContent = `合言葉が違います。（残り ${MAX_TRIES - tries} 回）`;
+          lockInfoEl.classList.add('hidden');
+        }
+      }
+    }
+
+    // 初期処理
+    (function init() {
+      if (keyFromURL && keyFromURL === PASSWORD) {
+        unlock();
+        return;
+      }
+      if (isLocked()) {
+        lockInfoEl.textContent = `ロック中です。解除まで約 ${remainingLockMins()} 分。`;
+        lockInfoEl.classList.remove('hidden');
+      }
+      // 使い勝手
+      pwEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') tryUnlock(pwEl.value);
+      });
+      enterBtn.addEventListener('click', () => tryUnlock(pwEl.value));
+      // オートフォーカス
+      setTimeout(() => pwEl.focus(), 100);
+    })();
+  </script>
+</body>
+</html>
